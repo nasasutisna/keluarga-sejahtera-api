@@ -1,5 +1,6 @@
 import { Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { createTransport } from 'nodemailer';
+import { resetCodeMail, verifyCodeMail } from './mail.template';
 
 @Injectable()
 export class MailService {
@@ -20,17 +21,15 @@ export class MailService {
     }
   }
 
-  async sendResetCode(to: string, code: string, minutes: number): Promise<void> {
-    await this.transport!.sendMail({
-      from: process.env.EMAIL_FROM || process.env.SMTP_USER,
-      to,
-      subject: 'Kode reset password Keuangan Keluarga',
-      text: [
-        `Kode reset password Anda: ${code}`,
-        '',
-        `Masukkan kode ini di aplikasi. Berlaku ${minutes} menit.`,
-        'Abaikan email ini bila Anda tidak meminta reset password; password Anda tidak berubah.',
-      ].join('\n'),
-    });
+  sendResetCode(to: string, code: string, minutes: number): Promise<void> {
+    return this.send(to, resetCodeMail(code, minutes));
+  }
+
+  sendVerifyCode(to: string, code: string, minutes: number): Promise<void> {
+    return this.send(to, verifyCodeMail(code, minutes));
+  }
+
+  private async send(to: string, mail: ReturnType<typeof resetCodeMail>): Promise<void> {
+    await this.transport!.sendMail({ from: process.env.EMAIL_FROM || process.env.SMTP_USER, to, ...mail });
   }
 }

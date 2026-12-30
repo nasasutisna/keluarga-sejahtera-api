@@ -43,6 +43,19 @@ model User {
   createdAt    DateTime @default(now())
 }
 
+/// Pendaftaran yang emailnya belum diverifikasi; akun baru dibuat setelah kodenya benar
+model PendingRegistration {
+  email        String   @id
+  name         String   @db.VarChar(60)
+  passwordHash String
+  familyName   String?  @db.VarChar(60)
+  inviteCode   String?  @db.VarChar(12)
+  role         String?  @db.VarChar(10)
+  /// SHA-256 kode verifikasi
+  codeHash     String   @db.Char(64)
+  expiresAt    DateTime
+}
+
 model Transaction {
   familyId   String
   id         String          @db.VarChar(64)

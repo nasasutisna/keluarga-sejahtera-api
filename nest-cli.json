@@ -1,1 +1,8 @@
-{ "sourceRoot": "src", "compilerOptions": { "deleteOutDir": true } }
+{
+  "sourceRoot": "src",
+  "compilerOptions": {
+    "deleteOutDir": true,
+    "assets": ["assets/**/*"],
+    "watchAssets": true
+  }
+}

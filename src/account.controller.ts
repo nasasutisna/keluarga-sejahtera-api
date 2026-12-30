@@ -12,6 +12,7 @@ import {
   Param,
   Post,
   Put,
+  ServiceUnavailableException,
   UnauthorizedException,
   UseGuards,
 } from '@nestjs/common';
@@ -34,6 +35,7 @@ import {
   RegisterDto,
   ResetPasswordDto,
   RoleDto,
+  VerifyEmailDto,
 } from './dto';
 import { MailService } from './mail.service';
 import { PrismaService } from './prisma.service';
@@ -44,6 +46,7 @@ const newCode = () => Array.from({ length: 8 }, () => ALPHABET[randomInt(ALPHABE
 const hashCode = (code: string) => createHash('sha256').update(code).digest('hex');
 
 const RESET_MINUTES = 15;
+const VERIFY_MINUTES = 15;
 // Jeda minimal sebelum akun yang sama dikirimi kode lagi
 const RESEND_SECONDS = 60;
 const NO_RESET = { resetCodeHash: null, resetExpiresAt: null };
@@ -58,17 +61,77 @@ export class AccountController {
     private readonly mail: MailService,
   ) {}
 
+  /** Mengirim kode ke email; akunnya baru dibuat oleh verify-email. Panggil lagi untuk kirim ulang */
   @Post('auth/register')
+  @HttpCode(202)
   @UseGuards(ThrottlerGuard)
   async register(@Body() dto: RegisterDto) {
     this.assertOneChoice(dto);
-    const passwordHash = await bcrypt.hash(dto.password, 12);
+    this.mail.assertReady();
+    const { email, name } = dto;
+    if (await this.prisma.user.findUnique({ where: { email } })) {
+      throw new ConflictException('Email sudah terdaftar');
+    }
+    if (dto.inviteCode) {
+      await this.findFamily(this.prisma, dto.inviteCode);
+    }
+    // Pendaftaran yang sudah lama ditinggalkan dibuang
+    await this.prisma.pendingRegistration.deleteMany({
+      where: { expiresAt: { lt: new Date(Date.now() - 24 * 60 * 60_000) } },
+    });
+
+    const data = {
+      name,
+      passwordHash: await bcrypt.hash(dto.password, 12),
+      familyName: dto.familyName ?? null,
+      inviteCode: dto.inviteCode ?? null,
+      role: dto.role ?? null,
+    };
+    const pending = await this.prisma.pendingRegistration.findUnique({ where: { email } });
+    const resendAfter = Date.now() + (VERIFY_MINUTES * 60 - RESEND_SECONDS) * 1000;
+    if (pending && pending.expiresAt.getTime() > resendAfter) {
+      // Baru saja dikirim: kode lama tetap berlaku, hanya isiannya yang diperbarui
+      await this.prisma.pendingRegistration.update({ where: { email }, data });
+      return { email };
+    }
+    const code = newCode();
+    const fresh = { ...data, codeHash: hashCode(code), expiresAt: new Date(Date.now() + VERIFY_MINUTES * 60_000) };
+    await this.prisma.pendingRegistration.upsert({ where: { email }, create: { email, ...fresh }, update: fresh });
+    try {
+      await this.mail.sendVerifyCode(email, code, VERIFY_MINUTES);
+    } catch (error) {
+      this.logger.error(`Gagal mengirim email verifikasi: ${String(error)}`);
+      // Dihapus agar percobaan berikutnya langsung mengirim lagi
+      await this.prisma.pendingRegistration.deleteMany({ where: { email } });
+      throw new ServiceUnavailableException('Email verifikasi gagal dikirim, coba lagi');
+    }
+    return { email };
+  }
+
+  @Post('auth/verify-email')
+  @HttpCode(200)
+  @UseGuards(ThrottlerGuard)
+  async verifyEmail(@Body() { email, password, code }: VerifyEmailDto) {
+    const pending = await this.prisma.pendingRegistration.findUnique({ where: { email } });
+    const valid =
+      !!pending &&
+      pending.codeHash === hashCode(code) &&
+      pending.expiresAt > new Date() &&
+      (await bcrypt.compare(password, pending.passwordHash));
+    if (!pending || !valid) {
+      throw new BadRequestException('Kode salah atau sudah kedaluwarsa');
+    }
     try {
       const user = await this.prisma.$transaction(async (tx) => {
+        await tx.pendingRegistration.delete({ where: { email } });
         const created = await tx.user.create({
-          data: { name: dto.name, email: dto.email, passwordHash },
+          data: { name: pending.name, email, passwordHash: pending.passwordHash },
         });
-        return this.attachFamily(tx, created, dto);
+        return this.attachFamily(tx, created, {
+          familyName: pending.familyName ?? undefined,
+          inviteCode: pending.inviteCode ?? undefined,
+          role: pending.role ?? undefined,
+        });
       });
       return this.session(user);
     } catch (error) {
@@ -264,15 +327,20 @@ export class AccountController {
     }
   }
 
-  private async attachFamily(tx: Prisma.TransactionClient, user: User, dto: FamilyDto) {
-    const family = dto.inviteCode
-      ? await tx.family.findUnique({ where: { inviteCode: dto.inviteCode.toUpperCase() } })
-      : await tx.family.create({
-          data: { name: dto.familyName!, inviteCode: newCode(), ownerId: user.id },
-        });
+  private async findFamily(db: Prisma.TransactionClient, inviteCode: string) {
+    const family = await db.family.findUnique({ where: { inviteCode: inviteCode.toUpperCase() } });
     if (!family) {
       throw new BadRequestException('Kode undangan tidak ditemukan');
     }
+    return family;
+  }
+
+  private async attachFamily(tx: Prisma.TransactionClient, user: User, dto: FamilyDto) {
+    const family = dto.inviteCode
+      ? await this.findFamily(tx, dto.inviteCode)
+      : await tx.family.create({
+          data: { name: dto.familyName!, inviteCode: newCode(), ownerId: user.id },
+        });
     return tx.user.update({
       where: { id: user.id },
       // Status menentukan akses: saat bergabung, hanya kepala keluarga yang boleh mengisinya

@@ -98,6 +98,19 @@ export class RegisterDto extends FamilyDto {
   password: string;
 }
 
+export class VerifyEmailDto {
+  @Email() @IsEmail() @MaxLength(150)
+  email: string;
+
+  /** Memastikan yang memasukkan kode adalah yang mendaftar */
+  @IsString() @MaxLength(72)
+  password: string;
+
+  @Transform(({ value }) => (typeof value === 'string' ? value.replace(/[\s-]/g, '').toUpperCase() : value))
+  @IsString() @MaxLength(12)
+  code: string;
+}
+
 export class LoginDto {
   @Email() @IsEmail()
   email: string;

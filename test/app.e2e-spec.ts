@@ -16,11 +16,22 @@ describe('API keuangan keluarga', () => {
   let istri: any;
   let lain: any;
   // Email tidak benar-benar dikirim saat test
-  const mail = { assertReady: jest.fn(), sendResetCode: jest.fn().mockResolvedValue(undefined) };
+  const mail = {
+    assertReady: jest.fn(),
+    sendResetCode: jest.fn().mockResolvedValue(undefined),
+    sendVerifyCode: jest.fn().mockResolvedValue(undefined),
+  };
 
   const api = () => request(app.getHttpServer());
   const auth = (s: any) => ({ Authorization: `Bearer ${s.token}` });
   const register = (body: object) => api().post('/api/v1/auth/register').send(body);
+  const verify = (body: object) => api().post('/api/v1/auth/verify-email').send(body);
+  const sentCode = () => mail.sendVerifyCode.mock.calls.at(-1)![1] as string;
+  /** Daftar lalu verifikasi; membalas sesi */
+  const signup = async (body: { email: string; password: string; [key: string]: unknown }) => {
+    await register(body).expect(202);
+    return (await verify({ email: body.email, password: body.password, code: sentCode() }).expect(200)).body;
+  };
   const data = async (s: any) => (await api().get('/api/v1/data').set(auth(s)).expect(200)).body;
   const tx = { type: 'expense', amount: 25000, categoryId: 'makan', date: '2026-12-29', note: '' };
 
@@ -33,15 +44,16 @@ describe('API keuangan keluarga', () => {
     setup(app);
     await app.init();
     const prisma = app.get(PrismaService);
+    await prisma.pendingRegistration.deleteMany();
     await prisma.user.deleteMany();
     await prisma.allowance.deleteMany();
     await prisma.family.deleteMany();
 
     const password = 'rahasia123';
-    suami = (await register({ name: 'Ayah', email: 'ayah@x.id', password, familyName: 'Kami' }).expect(201)).body;
-    istri = (await register({ name: 'Bunda', email: 'bunda@x.id', password, inviteCode: suami.family.inviteCode.toLowerCase() }).expect(201)).body;
+    suami = await signup({ name: 'Ayah', email: 'ayah@x.id', password, familyName: 'Kami' });
+    istri = await signup({ name: 'Bunda', email: 'bunda@x.id', password, inviteCode: suami.family.inviteCode.toLowerCase() });
     await api().put(`/api/v1/family/members/${istri.user.id}/role`).set(auth(suami)).send({ role: 'istri' }).expect(200);
-    lain = (await register({ name: 'Orang', email: 'orang@x.id', password, familyName: 'Lain' }).expect(201)).body;
+    lain = await signup({ name: 'Orang', email: 'orang@x.id', password, familyName: 'Lain' });
   });
 
   afterAll(() => app.close());
@@ -55,9 +67,40 @@ describe('API keuangan keluarga', () => {
     await api().post('/api/v1/auth/login').send({ email: 'baru@x.id', password: 'rahasia123' }).expect(401);
   });
 
+  it('akun baru dibuat setelah email diverifikasi', async () => {
+    const email = 'verif@x.id';
+    const password = 'rahasia123';
+    const body = { name: 'Verif', email, password, familyName: 'Verifku' };
+    const login = (status: number) => api().post('/api/v1/auth/login').send({ email, password }).expect(status);
+    mail.sendVerifyCode.mockClear();
+
+    await register(body).expect(202);
+    await register(body).expect(202); // terlalu cepat, tidak dikirim ulang
+    expect(mail.sendVerifyCode).toHaveBeenCalledTimes(1);
+    const code = sentCode();
+    await login(401);
+    await verify({ email, password, code: 'SALAH234' }).expect(400);
+    await verify({ email, password: 'bukan-saya1', code }).expect(400);
+
+    const prisma = app.get(PrismaService);
+    await prisma.pendingRegistration.update({ where: { email }, data: { expiresAt: new Date(0) } });
+    await verify({ email, password, code }).expect(400);
+
+    await register(body).expect(202);
+    const next = (await verify({ email, password, code: ` ${sentCode().toLowerCase()} ` }).expect(200)).body;
+    expect(next.family.name).toBe('Verifku');
+    await verify({ email, password, code: sentCode() }).expect(400);
+    await login(200);
+
+    // Gagal kirim tidak boleh menahan percobaan berikutnya
+    mail.sendVerifyCode.mockRejectedValueOnce(new Error('smtp'));
+    await register({ ...body, email: 'gagal@x.id' }).expect(503);
+    await signup({ ...body, email: 'gagal@x.id' });
+  });
+
   it('profil: foto, email, dan password', async () => {
     const password = 'rahasia123';
-    const s = (await register({ name: 'Profil', email: 'profil@x.id', password, familyName: 'Profilku' }).expect(201)).body;
+    const s = await signup({ name: 'Profil', email: 'profil@x.id', password, familyName: 'Profilku' });
     const put = (path: string, body: object, as = s) => api().put(`/api/v1/me/${path}`).set(auth(as)).send(body);
     const login = (email: string, pass: string) => api().post('/api/v1/auth/login').send({ email, password: pass });
 
@@ -84,7 +127,7 @@ describe('API keuangan keluarga', () => {
 
   it('lupa password: kode lewat email, sekali pakai, dan bisa kedaluwarsa', async () => {
     const email = 'lupa@x.id';
-    const s = (await register({ name: 'Lupa', email, password: 'rahasia123', familyName: 'Lupaku' }).expect(201)).body;
+    const s = await signup({ name: 'Lupa', email, password: 'rahasia123', familyName: 'Lupaku' });
     const forgot = (to: string) => api().post('/api/v1/auth/forgot-password').send({ email: to }).expect(204);
     const reset = (code: string, newPassword = 'sandibaru123') =>
       api().post('/api/v1/auth/reset-password').send({ email, code, newPassword });
@@ -183,7 +226,7 @@ describe('API keuangan keluarga', () => {
     await api().put(`/api/v1/family/members/${lain.user.id}/role`).set(auth(suami)).send({ role: 'anak' }).expect(404);
     const res = await api().put(url).set(auth(suami)).send({ role: 'istri' }).expect(200);
     expect(res.body.family.members.find((m: any) => m.id === istri.user.id).role).toBe('istri');
-    const anak = (await register({ name: 'Adik', email: 'adik@x.id', password: 'rahasia123', inviteCode: suami.family.inviteCode, role: 'istri' }).expect(201)).body;
+    const anak = await signup({ name: 'Adik', email: 'adik@x.id', password: 'rahasia123', inviteCode: suami.family.inviteCode, role: 'istri' });
     // Status yang dipilih sendiri saat gabung diabaikan
     expect(anak.family.members.find((m: any) => m.id === anak.user.id).role).toBeNull();
     expect(anak.family.access).toBe(false);
@@ -192,7 +235,7 @@ describe('API keuangan keluarga', () => {
   });
 
   it('anak hanya melihat dan mencatat dompetnya sendiri', async () => {
-    const anak = (await register({ name: 'Kakak', email: 'kakak@x.id', password: 'rahasia123', inviteCode: suami.family.inviteCode }).expect(201)).body;
+    const anak = await signup({ name: 'Kakak', email: 'kakak@x.id', password: 'rahasia123', inviteCode: suami.family.inviteCode });
     const put = (s: any, id: string, body: object) => api().put(`/api/v1/transactions/${id}`).set(auth(s)).send(body);
     await api().put(`/api/v1/family/members/${anak.user.id}/role`).set(auth(suami)).send({ role: 'anak' }).expect(200);
     await put(suami, 'ja', { ...tx, categoryId: 'jatah', recipientId: anak.user.id }).expect(204);
