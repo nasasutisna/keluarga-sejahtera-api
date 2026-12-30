@@ -1,0 +1,97 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+}
+
+enum TransactionType {
+  income
+  expense
+}
+
+model Family {
+  id           String        @id @default(uuid())
+  name         String        @db.VarChar(60)
+  inviteCode   String        @unique @db.VarChar(12)
+  ownerId      String
+  members      User[]
+  transactions Transaction[]
+  budgets      Budget[]
+  allowances   Allowance[]
+  categories   Category[]
+  createdAt    DateTime      @default(now())
+}
+
+model User {
+  id           String   @id @default(uuid())
+  name         String   @db.VarChar(60)
+  email        String   @unique
+  passwordHash String
+  /// Foto profil kecil sebagai data URL JPEG
+  photo        String?  @db.MediumText
+  /// Dinaikkan saat ganti password agar token lama tidak berlaku
+  tokenVersion Int      @default(0)
+  /// SHA-256 kode lupa password yang masih berlaku
+  resetCodeHash  String?   @db.Char(64)
+  resetExpiresAt DateTime?
+  familyId     String?
+  /// Status dalam keluarga (hanya label, bukan hak akses)
+  role         String?  @db.VarChar(10)
+  family       Family?  @relation(fields: [familyId], references: [id])
+  createdAt    DateTime @default(now())
+}
+
+model Transaction {
+  familyId   String
+  id         String          @db.VarChar(64)
+  family     Family          @relation(fields: [familyId], references: [id], onDelete: Cascade)
+  type       TransactionType
+  amount     BigInt
+  categoryId String          @db.VarChar(32)
+  date       String          @db.Char(10)
+  note       String          @db.VarChar(100)
+  authorName String          @db.VarChar(60)
+  authorId   String?         @db.VarChar(36)
+  /// '' = dompet keluarga, selain itu userId pemilik dompet pribadi
+  ownerId       String       @default("") @db.VarChar(36)
+  /// Hanya untuk kategori 'jatah'
+  recipientId   String?      @db.VarChar(36)
+  recipientName String?      @db.VarChar(60)
+  updatedAt  DateTime        @updatedAt
+
+  @@id([familyId, id])
+}
+
+model Budget {
+  familyId   String
+  categoryId String @db.VarChar(32)
+  family     Family @relation(fields: [familyId], references: [id], onDelete: Cascade)
+  amount     BigInt
+
+  @@id([familyId, categoryId])
+}
+
+/// Jatah bulanan yang direncanakan untuk tiap anggota
+model Allowance {
+  familyId String
+  userId   String @db.VarChar(36)
+  family   Family @relation(fields: [familyId], references: [id], onDelete: Cascade)
+  amount   BigInt
+
+  @@id([familyId, userId])
+}
+
+/// Kategori pengeluaran tambahan milik satu keluarga
+model Category {
+  familyId  String
+  id        String   @db.VarChar(32)
+  family    Family   @relation(fields: [familyId], references: [id], onDelete: Cascade)
+  name      String   @db.VarChar(30)
+  icon      String   @db.VarChar(16)
+  createdAt DateTime @default(now())
+
+  @@id([familyId, id])
+  @@unique([familyId, name])
+}
