@@ -16,7 +16,7 @@ import { Prisma } from '@prisma/client';
 import { randomBytes } from 'node:crypto';
 
 import { canAddCategory, hasFamilyAccess } from './access';
-import { AuthGuard, CurrentUser, FamilyGuard, type Member } from './auth.guard';
+import { AuthGuard, CurrentUser, FamilyGuard, SubscriptionGuard, type Member } from './auth.guard';
 import {
   ALLOWANCE,
   BudgetDto,
@@ -72,6 +72,7 @@ export class FinanceController {
   }
 
   @Put('transactions/:id')
+  @UseGuards(SubscriptionGuard)
   @HttpCode(204)
   async save(@CurrentUser() user: Member, @Param('id') id: string, @Body() dto: TransactionDto) {
     if (!/^[A-Za-z0-9-]{1,64}$/.test(id)) {
@@ -81,6 +82,7 @@ export class FinanceController {
   }
 
   @Delete('transactions/:id')
+  @UseGuards(SubscriptionGuard)
   @HttpCode(204)
   async remove(@CurrentUser() user: Member, @Param('id') id: string) {
     const { familyId } = user;
@@ -95,6 +97,7 @@ export class FinanceController {
   }
 
   @Post('categories')
+  @UseGuards(SubscriptionGuard)
   async addCategory(@CurrentUser() user: Member, @Body() { name, icon }: CategoryDto) {
     if (!(await this.access(user)).manage) {
       throw new ForbiddenException('Hanya kepala keluarga atau istri yang bisa menambah kategori');
@@ -109,6 +112,7 @@ export class FinanceController {
   }
 
   @Put('budgets/:categoryId')
+  @UseGuards(SubscriptionGuard)
   @HttpCode(204)
   async budget(
     @CurrentUser() user: Member,
@@ -122,6 +126,7 @@ export class FinanceController {
   }
 
   @Put('allowances/:userId')
+  @UseGuards(SubscriptionGuard)
   @HttpCode(204)
   async allowance(
     @CurrentUser() user: Member,
@@ -146,6 +151,7 @@ export class FinanceController {
 
   /** Menggabungkan file cadangan: menambah/memperbarui, tidak menghapus yang lain */
   @Post('data/import')
+  @UseGuards(SubscriptionGuard)
   @HttpCode(204)
   async import(@CurrentUser() user: Member, @Body() dto: ImportDto) {
     const access = await this.access(user);

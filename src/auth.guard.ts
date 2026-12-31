@@ -2,6 +2,8 @@ import {
   CanActivate,
   ExecutionContext,
   ForbiddenException,
+  HttpException,
+  HttpStatus,
   Injectable,
   UnauthorizedException,
   createParamDecorator,
@@ -51,6 +53,21 @@ export class FamilyGuard implements CanActivate {
   canActivate(context: ExecutionContext): boolean {
     if (!context.switchToHttp().getRequest().user?.familyId) {
       throw new ForbiddenException('Anda belum bergabung dengan keluarga');
+    }
+    return true;
+  }
+}
+
+/** Menolak perubahan data bila langganan keluarga habis; membaca tetap boleh. Pakai setelah FamilyGuard */
+@Injectable()
+export class SubscriptionGuard implements CanActivate {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    const { familyId } = context.switchToHttp().getRequest().user as Member;
+    const family = await this.prisma.family.findUniqueOrThrow({ where: { id: familyId } });
+    if (family.activeUntil <= new Date()) {
+      throw new HttpException('Langganan keluarga sudah habis, perpanjang di Pengaturan', HttpStatus.PAYMENT_REQUIRED);
     }
     return true;
   }

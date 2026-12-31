@@ -39,6 +39,7 @@ import {
 } from './dto';
 import { MailService } from './mail.service';
 import { PrismaService } from './prisma.service';
+import { PRICE, trialEnd } from './subscription';
 
 // Tanpa karakter yang mirip (0/O, 1/I)
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -339,7 +340,7 @@ export class AccountController {
     const family = dto.inviteCode
       ? await this.findFamily(tx, dto.inviteCode)
       : await tx.family.create({
-          data: { name: dto.familyName!, inviteCode: newCode(), ownerId: user.id },
+          data: { name: dto.familyName!, inviteCode: newCode(), ownerId: user.id, activeUntil: trialEnd() },
         });
     return tx.user.update({
       where: { id: user.id },
@@ -362,6 +363,7 @@ export class AccountController {
     });
     const { family } = user;
     const access = !!family && hasFamilyAccess(user, family.ownerId);
+    const paid = family && (await this.prisma.payment.count({ where: { familyId: family.id, status: 'paid' } }));
     return {
       user: { id: user.id, name: user.name, email: user.email, photo: user.photo },
       family: family && {
@@ -369,6 +371,13 @@ export class AccountController {
         access,
         inviteCode: access ? family.inviteCode : '',
         ownerId: family.ownerId,
+        subscription: {
+          activeUntil: family.activeUntil,
+          active: family.activeUntil > new Date(),
+          /** Belum pernah membayar */
+          trial: !paid,
+          price: PRICE,
+        },
         members: access
           ? family.members
           : family.members.filter((m) => m.id === user.id || m.id === family.ownerId),

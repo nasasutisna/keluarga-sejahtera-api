@@ -3,8 +3,10 @@ import { JwtModule } from '@nestjs/jwt';
 import { ThrottlerModule } from '@nestjs/throttler';
 
 import { AccountController } from './account.controller';
+import { BillingController } from './billing.controller';
 import { FinanceController } from './finance.controller';
 import { MailService } from './mail.service';
+import { MidtransService } from './midtrans.service';
 import { PrismaService } from './prisma.service';
 
 @Module({
@@ -22,7 +24,7 @@ import { PrismaService } from './prisma.service';
       useFactory: () => [{ ttl: 60_000, limit: Number(process.env.THROTTLE_LIMIT) || 10 }],
     }),
   ],
-  controllers: [AccountController, FinanceController],
-  providers: [PrismaService, MailService],
+  controllers: [AccountController, BillingController, FinanceController],
+  providers: [PrismaService, MailService, MidtransService],
 })
 export class AppModule {}

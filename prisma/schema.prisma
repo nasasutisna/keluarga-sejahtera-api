@@ -21,6 +21,9 @@ model Family {
   budgets      Budget[]
   allowances   Allowance[]
   categories   Category[]
+  payments     Payment[]
+  /// Batas masa aktif: masa coba, lalu bertambah tiap pembayaran lunas
+  activeUntil  DateTime      @default(now())
   createdAt    DateTime      @default(now())
 }
 
@@ -64,7 +67,7 @@ model Transaction {
   amount     BigInt
   categoryId String          @db.VarChar(32)
   date       String          @db.Char(10)
-  note       String          @db.VarChar(100)
+  note       String          @db.VarChar(1000)
   authorName String          @db.VarChar(60)
   authorId   String?         @db.VarChar(36)
   /// '' = dompet keluarga, selain itu userId pemilik dompet pribadi
@@ -107,4 +110,25 @@ model Category {
 
   @@id([familyId, id])
   @@unique([familyId, name])
+}
+
+enum PaymentStatus {
+  pending
+  paid
+  failed
+  refunded
+}
+
+/// Satu kali bayar langganan lewat Midtrans
+model Payment {
+  orderId   String        @id @db.VarChar(50)
+  familyId  String
+  family    Family        @relation(fields: [familyId], references: [id], onDelete: Cascade)
+  userId    String        @db.VarChar(36)
+  amount    Int
+  status    PaymentStatus @default(pending)
+  paidAt    DateTime?
+  createdAt DateTime      @default(now())
+
+  @@index([familyId, status])
 }

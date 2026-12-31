@@ -1,12 +1,16 @@
 import { config } from 'dotenv';
 config({ path: '.env.test', override: true, quiet: true });
+// Kunci palsu; panggilan ke Midtrans selalu ditiru
+process.env.MIDTRANS_SERVER_KEY = 'kunci-test';
 
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { createHash } from 'node:crypto';
 import request from 'supertest';
 
 import { AppModule } from '../src/app.module';
 import { MailService } from '../src/mail.service';
+import { MidtransService } from '../src/midtrans.service';
 import { PrismaService } from '../src/prisma.service';
 import { setup } from '../src/setup';
 
@@ -329,5 +333,67 @@ describe('API keuangan keluarga', () => {
     expect(own.body.user.name).toBe('Bapak');
     // Nama pencatat pada catatan lama ikut berganti
     expect((await data(suami)).transactions.find((t: any) => t.id === 'j1').authorName).toBe('Bapak');
+  });
+
+  it('langganan: masa coba, hanya baca saat habis, lalu aktif lagi setelah lunas', async () => {
+    const s = await signup({ name: 'Bayar', email: 'bayar@x.id', password: 'rahasia123', familyName: 'Bayarku' });
+    const prisma = app.get(PrismaService);
+    const midtrans = app.get(MidtransService);
+    const create = jest.spyOn(midtrans, 'createTransaction').mockResolvedValue('https://bayar.test/snap');
+    const status = jest.spyOn(midtrans, 'getStatus').mockResolvedValue({ status_code: '404' });
+    const days = (date: string) => Math.round((Date.parse(date) - Date.now()) / 86_400_000);
+    const sub = async () => (await api().get('/api/v1/me').set(auth(s)).expect(200)).body.family.subscription;
+    const put = (id: string) => api().put(`/api/v1/transactions/${id}`).set(auth(s)).send(tx);
+    const post = (path: string) => api().post(`/api/v1/billing/${path}`).set(auth(s));
+
+    expect(s.family.subscription).toMatchObject({ active: true, trial: true, price: 10000 });
+    expect(days(s.family.subscription.activeUntil)).toBe(30);
+    await put('s1').expect(204);
+
+    await prisma.family.updateMany({ where: { name: 'Bayarku' }, data: { activeUntil: new Date(0) } });
+    expect((await sub()).active).toBe(false);
+    await put('s2').expect(402);
+    await api().delete('/api/v1/transactions/s1').set(auth(s)).expect(402);
+    await api().put('/api/v1/budgets/makan').set(auth(s)).send({ amount: 1 }).expect(402);
+    await api().post('/api/v1/data/import').set(auth(s)).send({ transactions: [], budgets: {} }).expect(402);
+    expect((await data(s)).transactions).toHaveLength(1);
+
+    expect((await post('checkout').expect(201)).body.redirectUrl).toBe('https://bayar.test/snap');
+    const { orderId } = create.mock.calls[0][0];
+    const notify = (signature?: string) => {
+      const body = { order_id: orderId, status_code: '200', gross_amount: '10000.00' };
+      const signature_key =
+        signature ?? createHash('sha512').update(`${orderId}20010000.00kunci-test`).digest('hex');
+      // Isi status di notifikasi tidak dipercaya
+      return api().post('/api/v1/billing/notification').send({ ...body, signature_key, transaction_status: 'settlement' });
+    };
+
+    await notify('palsu').expect(403);
+    await notify().expect(200);
+    expect((await sub()).active).toBe(false);
+
+    status.mockResolvedValue({ status_code: '200', transaction_status: 'settlement', gross_amount: '1.00' });
+    await notify().expect(200);
+    expect((await sub()).active).toBe(false);
+
+    status.mockResolvedValue({ status_code: '200', transaction_status: 'settlement', gross_amount: '10000.00' });
+    await Promise.all([notify().expect(200), notify().expect(200), post('sync').expect(200)]);
+    expect(await sub()).toMatchObject({ active: true, trial: false });
+    expect(days((await sub()).activeUntil)).toBe(30);
+    await put('s2').expect(204);
+
+    // Perpanjang lebih awal menambah sisa; status diambil lewat sync
+    await post('checkout').expect(201);
+    expect((await post('sync').expect(200)).body).toEqual({ status: 'paid' });
+    expect(days((await sub()).activeUntil)).toBe(60);
+
+    status.mockResolvedValue({ status_code: '200', transaction_status: 'refund', gross_amount: '10000.00' });
+    await notify().expect(200);
+    await notify().expect(200);
+    expect(days((await sub()).activeUntil)).toBe(30);
+
+    create.mockRejectedValueOnce(new Error('midtrans'));
+    await post('checkout').expect(503);
+    expect(await prisma.payment.count()).toBe(2);
   });
 });

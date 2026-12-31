@@ -169,7 +169,7 @@ export class TransactionDto {
   @Matches(/^\d{4}-\d{2}-\d{2}$/) @IsISO8601({ strict: true })
   date: string;
 
-  @Trim() @IsString() @MaxLength(100)
+  @Trim() @IsString() @MaxLength(1000)
   note: string;
 
   /** '' atau kosong = dompet keluarga */
