@@ -16,7 +16,7 @@ import { hasFamilyAccess } from './access';
 import { AuthGuard, CurrentUser, FamilyGuard, type Member } from './auth.guard';
 import { MidtransService, type MidtransStatus } from './midtrans.service';
 import { PrismaService } from './prisma.service';
-import { PERIOD_DAYS, PRICE, addDays, extend } from './subscription';
+import { PERIOD_DAYS, PRICE, addDays, extend, subscriptionEnabled } from './subscription';
 
 @Controller('billing')
 export class BillingController {
@@ -31,9 +31,12 @@ export class BillingController {
   @Post('checkout')
   @UseGuards(ThrottlerGuard, AuthGuard, FamilyGuard)
   async checkout(@CurrentUser() user: Member) {
+    if (!subscriptionEnabled()) {
+      throw new ServiceUnavailableException('Langganan sedang dinonaktifkan, aplikasi gratis dipakai');
+    }
     const family = await this.prisma.family.findUniqueOrThrow({ where: { id: user.familyId } });
     if (!hasFamilyAccess(user, family.ownerId)) {
-      throw new ForbiddenException('Minta kepala keluarga untuk membayar langganan');
+      throw new ForbiddenException('Minta pengelola keluarga untuk membayar langganan');
     }
     this.midtrans.assertReady();
     const orderId = `KK-${randomUUID()}`;

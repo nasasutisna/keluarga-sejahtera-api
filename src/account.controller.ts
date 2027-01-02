@@ -39,7 +39,7 @@ import {
 } from './dto';
 import { MailService } from './mail.service';
 import { PrismaService } from './prisma.service';
-import { PRICE, trialEnd } from './subscription';
+import { PRICE, subscriptionEnabled, trialEnd } from './subscription';
 
 // Tanpa karakter yang mirip (0/O, 1/I)
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -344,7 +344,7 @@ export class AccountController {
         });
     return tx.user.update({
       where: { id: user.id },
-      // Status menentukan akses: saat bergabung, hanya kepala keluarga yang boleh mengisinya
+      // Status menentukan akses: saat bergabung, hanya pengelola keluarga yang boleh mengisinya
       data: { familyId: family.id, role: dto.inviteCode ? null : (dto.role ?? null) },
     });
   }
@@ -371,13 +371,14 @@ export class AccountController {
         access,
         inviteCode: access ? family.inviteCode : '',
         ownerId: family.ownerId,
-        subscription: {
+        /** Tidak dikirim saat langganan dimatikan; frontend lalu tidak mengunci apa pun */
+        subscription: subscriptionEnabled() ? {
           activeUntil: family.activeUntil,
           active: family.activeUntil > new Date(),
           /** Belum pernah membayar */
           trial: !paid,
           price: PRICE,
-        },
+        } : undefined,
         members: access
           ? family.members
           : family.members.filter((m) => m.id === user.id || m.id === family.ownerId),

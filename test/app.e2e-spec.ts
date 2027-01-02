@@ -2,6 +2,7 @@ import { config } from 'dotenv';
 config({ path: '.env.test', override: true, quiet: true });
 // Kunci palsu; panggilan ke Midtrans selalu ditiru
 process.env.MIDTRANS_SERVER_KEY = 'kunci-test';
+process.env.SUBSCRIPTION_ENABLED = 'true';
 
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
@@ -191,7 +192,7 @@ describe('API keuangan keluarga', () => {
     expect(result.transactions.find((t: any) => t.id === 'lama').authorName).toBe('Bunda');
   });
 
-  it('jatah hanya oleh kepala keluarga, dompet pribadi terlindungi', async () => {
+  it('jatah hanya oleh pengelola keluarga, dompet pribadi terlindungi', async () => {
     const put = (s: any, id: string, body: object) => api().put(`/api/v1/transactions/${id}`).set(auth(s)).send(body);
     const jatah = { ...tx, categoryId: 'jatah', amount: 500000, recipientId: istri.user.id };
     await put(istri, 'j1', jatah).expect(403);
@@ -207,12 +208,12 @@ describe('API keuangan keluarga', () => {
     await put(istri, 'p1', jajan).expect(204);
     await put(istri, 'p2', { ...jajan, categoryId: 'tagihan' }).expect(400);
     await put(istri, 'p1', { ...tx }).expect(400);
-    // Kepala keluarga boleh melihat, tidak boleh mengubah
+    // Pengelola boleh melihat, tidak boleh mengubah
     expect((await data(suami)).transactions.map((t: any) => t.id)).toContain('p1');
     await put(suami, 'p1', { ...tx }).expect(403);
     await api().delete('/api/v1/transactions/p1').set(auth(suami)).expect(403);
 
-    // Dompet kepala keluarga tidak terlihat oleh anggota
+    // Dompet pengelola keluarga tidak terlihat oleh anggota
     await put(suami, 'p3', { ...tx, categoryId: 'jajan', ownerId: suami.user.id }).expect(204);
     const seen = (await data(istri)).transactions.map((t: any) => t.id);
     expect(seen).toContain('p1');
@@ -223,7 +224,7 @@ describe('API keuangan keluarga', () => {
     await api().delete('/api/v1/transactions/p3').set(auth(istri)).expect(403);
   });
 
-  it('status anggota dipilih saat gabung dan hanya diubah kepala keluarga', async () => {
+  it('status anggota dipilih saat gabung dan hanya diubah pengelola keluarga', async () => {
     const url = `/api/v1/family/members/${istri.user.id}/role`;
     await api().put(url).set(auth(istri)).send({ role: 'suami' }).expect(403);
     await api().put(url).set(auth(suami)).send({ role: 'raja' }).expect(400);
@@ -281,7 +282,7 @@ describe('API keuangan keluarga', () => {
     expect((await data(istri)).transactions).toHaveLength(5);
   });
 
-  it('kategori tambahan per keluarga, hanya oleh kepala keluarga atau istri', async () => {
+  it('kategori tambahan per keluarga, hanya oleh pengelola, suami, atau istri', async () => {
     const add = (s: any, body: object) => api().post('/api/v1/categories').set(auth(s)).send(body);
     const kurban = (await add(suami, { name: ' Kurban ', icon: '🐐' }).expect(201)).body;
     expect(kurban.name).toBe('Kurban');
@@ -290,16 +291,18 @@ describe('API keuangan keluarga', () => {
     await add(suami, { name: 'makan', icon: '🍚' }).expect(409);
     await add(suami, { name: 'x', icon: '🍚' }).expect(400);
 
-    // Status selain istri tidak boleh, walau punya akses uang keluarga
+    // Suami setara istri; anak tidak boleh
     const role = (value: string) =>
       api().put(`/api/v1/family/members/${istri.user.id}/role`).set(auth(suami)).send({ role: value }).expect(200);
     await role('suami');
-    await add(istri, { name: 'Hobi', icon: '🎣' }).expect(403);
+    await add(istri, { name: 'Hobi', icon: '🎣' }).expect(201);
+    await role('anak');
+    await add(istri, { name: 'Mainan', icon: '🧸' }).expect(403);
     await role('istri');
 
     await api().put('/api/v1/transactions/k1').set(auth(istri)).send({ ...tx, categoryId: kurban.id }).expect(204);
     await api().put(`/api/v1/budgets/${kurban.id}`).set(auth(istri)).send({ amount: 700 }).expect(204);
-    expect((await data(suami)).categories.map((c: any) => c.name)).toEqual(['Kurban', 'Arisan']);
+    expect((await data(suami)).categories.map((c: any) => c.name)).toEqual(['Kurban', 'Arisan', 'Hobi']);
 
     // Keluarga lain tidak melihat dan tidak bisa memakainya
     expect((await data(lain)).categories).toEqual([]);
@@ -321,7 +324,7 @@ describe('API keuangan keluarga', () => {
     expect((await data(suami)).transactions.find((t: any) => t.id === 'm2').categoryId).toBe(kurban.id);
   });
 
-  it('nama anggota hanya diubah kepala keluarga, penerima jatah ikut berganti', async () => {
+  it('nama anggota hanya diubah pengelola keluarga, penerima jatah ikut berganti', async () => {
     const url = (id: string) => `/api/v1/family/members/${id}/name`;
     await api().put(url(suami.user.id)).set(auth(istri)).send({ name: 'Bukan' }).expect(403);
     await api().put(url(istri.user.id)).set(auth(suami)).send({ name: ' x ' }).expect(400);
@@ -353,6 +356,19 @@ describe('API keuangan keluarga', () => {
     await prisma.family.updateMany({ where: { name: 'Bayarku' }, data: { activeUntil: new Date(0) } });
     expect((await sub()).active).toBe(false);
     await put('s2').expect(402);
+
+    // Langganan dimatikan: tidak ada yang terkunci dan tidak ada tagihan baru
+    process.env.SUBSCRIPTION_ENABLED = 'false';
+    try {
+      expect(await sub()).toBeUndefined();
+      await put('s1').expect(204);
+      await post('checkout').expect(503);
+      expect(create).not.toHaveBeenCalled();
+    } finally {
+      process.env.SUBSCRIPTION_ENABLED = 'true';
+    }
+    expect((await sub()).active).toBe(false);
+
     await api().delete('/api/v1/transactions/s1').set(auth(s)).expect(402);
     await api().put('/api/v1/budgets/makan').set(auth(s)).send({ amount: 1 }).expect(402);
     await api().post('/api/v1/data/import').set(auth(s)).send({ transactions: [], budgets: {} }).expect(402);

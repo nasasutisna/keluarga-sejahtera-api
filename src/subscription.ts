@@ -1,3 +1,6 @@
+/** Langganan dimatikan (gratis, donasi sukarela) kecuali SUBSCRIPTION_ENABLED=true */
+export const subscriptionEnabled = () => process.env.SUBSCRIPTION_ENABLED === 'true';
+
 /** Rupiah per periode */
 export const PRICE = 10_000;
 export const PERIOD_DAYS = 30;

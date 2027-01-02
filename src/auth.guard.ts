@@ -12,6 +12,7 @@ import { JwtService } from '@nestjs/jwt';
 import type { User } from '@prisma/client';
 
 import { PrismaService } from './prisma.service';
+import { subscriptionEnabled } from './subscription';
 
 /** Anggota yang sudah pasti punya keluarga */
 export type Member = User & { familyId: string };
@@ -64,6 +65,9 @@ export class SubscriptionGuard implements CanActivate {
   constructor(private readonly prisma: PrismaService) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
+    if (!subscriptionEnabled()) {
+      return true;
+    }
     const { familyId } = context.switchToHttp().getRequest().user as Member;
     const family = await this.prisma.family.findUniqueOrThrow({ where: { id: familyId } });
     if (family.activeUntil <= new Date()) {

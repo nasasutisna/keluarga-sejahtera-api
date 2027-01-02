@@ -15,7 +15,7 @@ import {
 import { Prisma } from '@prisma/client';
 import { randomBytes } from 'node:crypto';
 
-import { canAddCategory, hasFamilyAccess } from './access';
+import { hasFamilyAccess } from './access';
 import { AuthGuard, CurrentUser, FamilyGuard, SubscriptionGuard, type Member } from './auth.guard';
 import {
   ALLOWANCE,
@@ -39,10 +39,10 @@ export class FinanceController {
 
   // Aturan akses:
   // - Semua query dibatasi familyId milik user yang login
-  // - Dompet pribadi: ditulis hanya oleh pemiliknya, dibaca pemilik + kepala keluarga
-  // - Jatah (kategori 'jatah'): hanya kepala keluarga yang bisa membuat/mengubah/menghapus
-  // - Kategori tambahan: dibuat kepala keluarga atau istri, hanya untuk uang keluarga
-  // "Kepala keluarga" = pembuat keluarga (Family.ownerId)
+  // - Dompet pribadi: ditulis hanya oleh pemiliknya, dibaca pemilik + pengelola keluarga
+  // - Jatah (kategori 'jatah'): hanya pengelola keluarga yang bisa membuat/mengubah/menghapus
+  // - Kategori tambahan: dibuat pengelola keluarga, suami, atau istri, hanya untuk uang keluarga
+  // "Pengelola" = pembuat keluarga (Family.ownerId)
 
   @Get('data')
   async data(@CurrentUser() user: Member) {
@@ -99,8 +99,8 @@ export class FinanceController {
   @Post('categories')
   @UseGuards(SubscriptionGuard)
   async addCategory(@CurrentUser() user: Member, @Body() { name, icon }: CategoryDto) {
-    if (!(await this.access(user)).manage) {
-      throw new ForbiddenException('Hanya kepala keluarga atau istri yang bisa menambah kategori');
+    if (!(await this.access(user)).full) {
+      throw new ForbiddenException('Hanya pengelola, suami, atau istri yang bisa menambah kategori');
     }
     const existing = await this.categories(user.familyId);
     if (existing.length >= MAX_CATEGORIES) {
@@ -135,7 +135,7 @@ export class FinanceController {
   ) {
     const { familyId } = user;
     if (!(await this.access(user)).head) {
-      throw new ForbiddenException('Hanya kepala keluarga yang bisa mengatur jatah');
+      throw new ForbiddenException('Hanya pengelola keluarga yang bisa mengatur jatah');
     }
     await this.findMember(familyId, userId);
     if (!amount) {
@@ -157,7 +157,7 @@ export class FinanceController {
     const access = await this.access(user);
     // Anggota tanpa akses keluarga hanya memulihkan dompetnya sendiri
     const renamed = access.full
-      ? await this.importCategories(user, dto.categories ?? [], access.manage)
+      ? await this.importCategories(user, dto.categories ?? [])
       : new Map<string, string>();
     const resolve = (id: string) => renamed.get(id) ?? id;
     const known = await this.categories(user.familyId);
@@ -204,7 +204,7 @@ export class FinanceController {
   }
 
   /** Mengembalikan id di file yang harus diganti karena namanya sudah ada di keluarga */
-  private async importCategories(user: Member, incoming: ImportCategoryDto[], manage: boolean) {
+  private async importCategories(user: Member, incoming: ImportCategoryDto[]) {
     const existing = await this.categories(user.familyId);
     const renamed = new Map<string, string>();
     const missing = incoming.filter((c) => {
@@ -218,10 +218,6 @@ export class FinanceController {
     });
     if (!missing.length) {
       return renamed;
-    }
-    // Ditolak seluruhnya agar data di perangkat tidak hilang sebagian
-    if (!manage) {
-      throw new ForbiddenException('Data berisi kategori baru, minta kepala keluarga atau istri mengunggahnya');
     }
     if (existing.length + missing.length > MAX_CATEGORIES) {
       throw new BadRequestException(`Maksimal ${MAX_CATEGORIES} kategori tambahan`);
@@ -237,7 +233,6 @@ export class FinanceController {
     return {
       head: family.ownerId === user.id,
       full: hasFamilyAccess(user, family.ownerId),
-      manage: canAddCategory(user, family.ownerId),
     };
   }
 
@@ -261,7 +256,7 @@ export class FinanceController {
       throw new ForbiddenException('Ini dompet pribadi anggota lain');
     }
     if (record.categoryId === ALLOWANCE && !head) {
-      throw new ForbiddenException('Hanya kepala keluarga yang bisa mengatur jatah');
+      throw new ForbiddenException('Hanya pengelola keluarga yang bisa mengatur jatah');
     }
   }
 
